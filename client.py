@@ -3113,6 +3113,7 @@ class VeloApp(QMainWindow):
         self.call_engine = CallEngine(
             WS_URL,
             self.user["id"],
+            self.token,
             mic_index=_audio_cfg.get("mic"),
             speaker_index=_audio_cfg.get("speaker"),
         )
@@ -3552,6 +3553,7 @@ class VeloApp(QMainWindow):
                 pass
         new_ws = websocket.WebSocketApp(
             f"{WS_URL}/chat/group_ws/{gid}/{self.user['id']}",
+            header=H(self.token),
             on_message=lambda ws, msg: self.sig_group_msg.emit(msg),
             on_close=lambda ws, code, reason: self._handle_group_close(ws, gid))
         self.group_ws = new_ws
@@ -4402,6 +4404,7 @@ class VeloApp(QMainWindow):
 
         self.ws = websocket.WebSocketApp(
             f"{WS_URL}/chat/ws/{self.user['id']}",
+            header=H(self.token),
             on_message=lambda ws, msg: self.sig_msg.emit(msg, 0),
             on_error=on_error,
             on_close=on_close,

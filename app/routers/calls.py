@@ -1,6 +1,8 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 import json
 
+from app.dependencies import websocket_authorized
+
 router = APIRouter()
 
 
@@ -28,6 +30,9 @@ call_manager = CallManager()
 
 @router.websocket("/ws/{user_id}")
 async def call_signaling(websocket: WebSocket, user_id: int):
+    if not await websocket_authorized(websocket, user_id):
+        await websocket.close(code=1008)
+        return
     await call_manager.connect(user_id, websocket)
     try:
         while True:

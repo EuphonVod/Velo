@@ -174,6 +174,8 @@ async def group_history(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    if await _get_role(db, group_id, current_user.id) is None:
+        raise HTTPException(403, "Not a member")
     res = await db.execute(
         select(GroupMessage).where(GroupMessage.group_id == group_id)
         .order_by(GroupMessage.created_at)

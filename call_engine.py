@@ -213,9 +213,10 @@ class AudioPlayer:
 
 
 class CallEngine:
-    def __init__(self, base_ws_url, my_id, mic_index=None, speaker_index=None):
+    def __init__(self, base_ws_url, my_id, token, mic_index=None, speaker_index=None):
         self.base_ws_url = base_ws_url
         self.my_id = my_id
+        self.token = token
         self.mic_index = mic_index
         self.speaker_index = speaker_index
         self.mic_track = None
@@ -249,6 +250,7 @@ class CallEngine:
         url = f"{self.base_ws_url}/calls/ws/{self.my_id}"
         self.signaling = ws_client.WebSocketApp(
             url,
+            header={"Authorization": f"Bearer {self.token}"},
             on_message=self._on_signal,
             on_open=lambda ws: print(f"[CALL] Signaling connecté (user {self.my_id})"),
             on_error=lambda ws, e: print(f"[CALL] Signaling erreur: {e}"),

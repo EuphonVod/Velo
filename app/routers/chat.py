@@ -14,7 +14,7 @@ from app.models.group import GroupMessage
 from app.models.message import Message
 from app.models.user import User
 from pydantic import BaseModel
-from app.dependencies import get_current_user, get_db
+from app.dependencies import get_current_user, get_db, websocket_authorized
 import os
 import uuid
 from fastapi import UploadFile, File, HTTPException
@@ -41,6 +41,9 @@ async def _update_last_seen(user_id: int):
 
 @router.websocket("/ws/{user_id}")
 async def websocket_endpoint(websocket: WebSocket, user_id: int):
+    if not await websocket_authorized(websocket, user_id):
+        await websocket.close(code=1008)
+        return
     await manager.connect(user_id, websocket)
     await _update_last_seen(user_id)
     try:
@@ -68,22 +71,27 @@ async def websocket_endpoint(websocket: WebSocket, user_id: int):
         await _update_last_seen(user_id)
         manager.disconnect(user_id)
 
+async def _is_group_member(group_id: int, user_id: int) -> bool:
+    from app.models.group import GroupMember
+    async with AsyncSessionLocal() as db:
+        res = await db.execute(
+            select(GroupMember).where(
+                (GroupMember.group_id == group_id) &
+                (GroupMember.user_id == user_id)
+            )
+        )
+        return res.scalar_one_or_none() is not None
+
 @router.websocket("/group_ws/{group_id}/{user_id}")
 async def group_websocket(websocket: WebSocket, group_id: int, user_id: int):
+    if not await websocket_authorized(websocket, user_id) or not await _is_group_member(group_id, user_id):
+        await websocket.close(code=1008)
+        return
     await group_manager.connect(group_id, user_id, websocket)
     try:
         while True:
             data = await websocket.receive_text()
-            from app.models.group import GroupMember
-            async with AsyncSessionLocal() as db:
-                res = await db.execute(
-                    select(GroupMember).where(
-                        (GroupMember.group_id == group_id) &
-                        (GroupMember.user_id == user_id)
-                    )
-                )
-                is_member = res.scalar_one_or_none() is not None
-            if not is_member:
+            if not await _is_group_member(group_id, user_id):
                 await websocket.close()
                 group_manager.disconnect(group_id, user_id)
                 break
@@ -105,8 +113,16 @@ async def group_websocket(websocket: WebSocket, group_id: int, user_id: int):
     except Exception as e:
         print(f"Group WS error: {e}")
         group_manager.disconnect(group_id, user_id)
+
+#tous les messages de l'utilisateur connecté
 @router.get("/history/{user_id}")
-async def get_history(user_id: int, db: AsyncSession = Depends(get_db)):
+async def get_history(
+    user_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    if user_id != current_user.id:
+        raise HTTPException(403, "Not your messages")
     result = await db.execute(
         select(Message).where(
             or_(
