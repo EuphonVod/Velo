@@ -8,6 +8,7 @@ from typing import Optional
 from app.database import AsyncSessionLocal
 from app.dependencies import get_current_user, get_db
 from app.models.user import User
+from app.routers.chat import group_manager
 from app.models.group import Group, GroupMember, GroupMessage, GroupBannedIP
 from app.models.group import Group, GroupMember, GroupMessage, GroupInvite, GroupBan
 
@@ -213,6 +214,7 @@ async def leave_group(
             raise HTTPException(400, "Owner cannot leave. Delete the group instead.")
         await db.delete(m)
         await db.commit()
+        await group_manager.close_member(group_id, current_user.id)
     return {"status": "left"}
 
 
@@ -492,6 +494,7 @@ async def kick(
     )
     m = res.scalar_one_or_none()
     if m: await db.delete(m); await db.commit()
+    await group_manager.close_member(group_id, data.user_id)
     return {"status": "kicked"}
 
 
@@ -538,6 +541,7 @@ async def ban(
     b = GroupBan(group_id=group_id, user_id=data.user_id, until=until)
     db.add(b)
     await db.commit()
+    await group_manager.close_member(group_id, data.user_id)
     return {"status": "banned"}
 
 class GroupEditData(BaseModel):

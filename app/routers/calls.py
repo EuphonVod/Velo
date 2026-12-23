@@ -15,14 +15,29 @@ class CallManager:
         await websocket.accept()
         self.connections[user_id] = websocket
 
-    def disconnect(self, user_id: int):
-        self.connections.pop(user_id, None)
+    def disconnect(self, user_id: int, websocket: WebSocket):
+        # Ne pas retirer une connexion plus récente du même utilisateur (reconnexion)
+        if self.connections.get(user_id) is websocket:
+            del self.connections[user_id]
 
     async def relay(self, to_user: int, message: dict):
-        if to_user in self.connections:
-            await self.connections[to_user].send_text(json.dumps(message))
+        websocket = self.connections.get(to_user)
+        if websocket is None:
+            return False
+        try:
+            await websocket.send_text(json.dumps(message))
             return True
-        return False
+        except Exception:
+            self.disconnect(to_user, websocket)
+            return False
+
+    async def close_user(self, user_id: int):
+        websocket = self.connections.pop(user_id, None)
+        if websocket is not None:
+            try:
+                await websocket.close(code=1008)
+            except Exception:
+                pass  # déjà fermé
 
 
 call_manager = CallManager()
@@ -50,7 +65,7 @@ async def call_signaling(websocket: WebSocket, user_id: int):
                         "from": to_user,
                     }))
     except WebSocketDisconnect:
-        call_manager.disconnect(user_id)
+        call_manager.disconnect(user_id, websocket)
     except Exception as e:
         print(f"Call signaling error: {e}")
-        call_manager.disconnect(user_id)
+        call_manager.disconnect(user_id, websocket)

@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse
 
 from app.schemas.user import NukeMessages
 from app.codes import verify_code
+from app.routers.calls import call_manager
 
 router = APIRouter()
 
@@ -68,8 +69,8 @@ async def websocket_endpoint(websocket: WebSocket, user_id: int):
             await manager.send_to_user(user_id, f"[NEWID]{new_id}|{message}")
     except Exception as e:
         print(f"Erreur: {e}")
+        manager.disconnect(user_id, websocket)
         await _update_last_seen(user_id)
-        manager.disconnect(user_id)
 
 async def _is_group_member(group_id: int, user_id: int) -> bool:
     from app.models.group import GroupMember
@@ -92,8 +93,8 @@ async def group_websocket(websocket: WebSocket, group_id: int, user_id: int):
         while True:
             data = await websocket.receive_text()
             if not await _is_group_member(group_id, user_id):
+                group_manager.disconnect(group_id, user_id, websocket)
                 await websocket.close()
-                group_manager.disconnect(group_id, user_id)
                 break
             if data.startswith("[EDIT]") or data.startswith("[DELETE]"):
                 await group_manager.broadcast(group_id, f"__SIGNAL__:{data}")
@@ -112,7 +113,7 @@ async def group_websocket(websocket: WebSocket, group_id: int, user_id: int):
             await group_manager.broadcast(group_id, f"{sender_name}|{new_id}:{data}")
     except Exception as e:
         print(f"Group WS error: {e}")
-        group_manager.disconnect(group_id, user_id)
+        group_manager.disconnect(group_id, user_id, websocket)
 
 #tous les messages de l'utilisateur connecté
 @router.get("/history/{user_id}")
@@ -261,6 +262,12 @@ async def nuke_messages(
     return {"status": "ok", "deleted": dm.rowcount + gm.rowcount}
 
 
+async def _close_quietly(websocket: WebSocket):
+    try:
+        await websocket.close(code=1008)
+    except Exception:
+        pass  # déjà fermé
+
 #gestionnaire de connexion
 class ConnectionManager:
     def __init__(self):
@@ -270,12 +277,25 @@ class ConnectionManager:
         await websocket.accept()
         self.active_connections[user_id] = websocket
 
-    def disconnect(self, user_id: int):
-        self.active_connections.pop(user_id, None)
+    def disconnect(self, user_id: int, websocket: WebSocket):
+        #ne pas retirer une connexion plus récente du même user (reconnexion)
+        if self.active_connections.get(user_id) is websocket:
+            del self.active_connections[user_id]
 
     async def send_to_user(self, user_id: int, message: str):
-        if user_id in self.active_connections:
-            await self.active_connections[user_id].send_text(message)
+        websocket = self.active_connections.get(user_id)
+        if websocket is None:
+            return
+        try:
+            await websocket.send_text(message)
+        except Exception:
+            #destinataire parti : ne pas couper l'expéditeur, le message est en base
+            self.disconnect(user_id, websocket)
+
+    async def close_user(self, user_id: int):
+        websocket = self.active_connections.pop(user_id, None)
+        if websocket is not None:
+            await _close_quietly(websocket)
 
 manager = ConnectionManager()
 
@@ -291,13 +311,40 @@ class GroupConnectionManager:
             self.groups[group_id] = {}
         self.groups[group_id][user_id] = websocket
 
-    def disconnect(self, group_id: int, user_id: int):
-        if group_id in self.groups:
-            self.groups[group_id].pop(user_id, None)
+    def disconnect(self, group_id: int, user_id: int, websocket: WebSocket):
+        members = self.groups.get(group_id, {})
+        if members.get(user_id) is websocket:
+            del members[user_id]
+        if not members:
+            self.groups.pop(group_id, None)
 
     async def broadcast(self, group_id: int, message: str):
-        if group_id in self.groups:
-            for ws in self.groups[group_id].values():
+        #copie : la liste peut changer pendant l'envoi
+        for user_id, ws in list(self.groups.get(group_id, {}).items()):
+            try:
                 await ws.send_text(message)
+            except Exception:
+                self.disconnect(group_id, user_id, ws)
+
+    #coupe le direct d'un membre exclu, banni ou parti
+    async def close_member(self, group_id: int, user_id: int):
+        websocket = self.groups.get(group_id, {}).get(user_id)
+        if websocket is not None:
+            self.disconnect(group_id, user_id, websocket)
+            await _close_quietly(websocket)
+
+    async def close_group(self, group_id: int):
+        for user_id in list(self.groups.get(group_id, {})):
+            await self.close_member(group_id, user_id)
+
+    async def close_user(self, user_id: int):
+        for group_id in list(self.groups):
+            await self.close_member(group_id, user_id)
 
 group_manager = GroupConnectionManager()
+
+#compte supprimé ou banni : coupe chat, groupes et appels
+async def close_user_connections(user_id: int):
+    await manager.close_user(user_id)
+    await group_manager.close_user(user_id)
+    await call_manager.close_user(user_id)

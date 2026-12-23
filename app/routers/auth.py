@@ -10,6 +10,7 @@ from app.database import AsyncSessionLocal
 from app.dependencies import get_current_user
 from app.codes import create_code, verify_code
 from app.limiter import limiter
+from app.routers.chat import close_user_connections
 from app.models.user import User, GlobalBannedIP
 from app.models.moderation import Warnings
 from app.schemas.user import (
@@ -177,6 +178,7 @@ async def delete_account(
     user_db = result.scalar_one_or_none()
     await db.delete(user_db)
     await db.commit()
+    await close_user_connections(user_db.id)
     return {"status": "ok"}
 
 

@@ -4,6 +4,7 @@ import json
 import numpy as np
 import sounddevice as sd
 import websocket as ws_client
+from ws_reconnect import run_with_reconnect
 
 from aiortc import (
     RTCPeerConnection, RTCSessionDescription, RTCIceCandidate,
@@ -227,6 +228,7 @@ class CallEngine:
         self.on_video_stopped = None
         self.pc = None
         self.signaling = None
+        self._closed = False
         self.peer_id = None
         self.loop = None
         self.audio_out = None
@@ -255,8 +257,15 @@ class CallEngine:
             on_open=lambda ws: print(f"[CALL] Signaling connecté (user {self.my_id})"),
             on_error=lambda ws, e: print(f"[CALL] Signaling erreur: {e}"),
             on_close=lambda ws, c, r: print(f"[CALL] Signaling fermé: {c}"))
-        threading.Thread(target=self.signaling.run_forever, daemon=True).start()
+        threading.Thread(target=run_with_reconnect,
+                         args=(self.signaling, lambda: not self._closed), daemon=True).start()
         self.loop.run_forever()
+
+    # Déconnexion du compte : arrête la signalisation et ses reconnexions
+    def close(self):
+        self._closed = True
+        if self.signaling:
+            self.signaling.close()
 
     def _on_signal(self, ws, raw):
         try:

@@ -13,6 +13,7 @@ from app.models.message import Message
 from app.models.moderation import Report, AdminNote
 from app.models.user import User, GlobalBannedIP
 from app.routers.auth import get_current_user, _make_token
+from app.routers.chat import close_user_connections, group_manager
 from datetime import datetime
 from app.models.moderation import Warnings
 from app.limiter import limiter
@@ -61,6 +62,7 @@ async def admin_delete_user(
     await _purge_user(db, target.id)
     await db.delete(target)
     await db.commit()
+    await close_user_connections(tid)
     await record(db, current_user.id, "delete_user", tid, f"username={tname}")
     return {"status": "deleted"}
 
@@ -87,6 +89,7 @@ async def admin_ban_user(
     await _purge_user(db, target.id)
     await db.delete(target)
     await db.commit()
+    await close_user_connections(tid)
     await record(db, current_user.id, "ban_user", tid, f"username={tname} ip={tip or ''}")
     return {"status": "banned"}
 
@@ -180,6 +183,7 @@ async def admin_delete_group(
     gname = g.name
     await db.delete(g)
     await db.commit()
+    await group_manager.close_group(gid)
     await record(db, current_user.id, "delete_group", gid, f"name={gname}")
     return {"status": "deleted"}
 

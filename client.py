@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PyQt6.QtMultimediaWidgets import QVideoWidget
 from call_engine import CallEngine
+from ws_reconnect import run_with_reconnect
 from countries import make_country_combo
 
 def list_audio_devices():
@@ -3090,6 +3091,8 @@ class VeloApp(QMainWindow):
     sig_msg = pyqtSignal(str, int)
     sig_group_msg = pyqtSignal(str)
     sig_group_closed = pyqtSignal(int)
+    sig_ws_state = pyqtSignal(bool)         # chat connecté / coupé
+    sig_group_reopened = pyqtSignal(int)    # groupe reconnecté après une coupure
     sig_call_incoming = pyqtSignal(int)
     sig_call_connected = pyqtSignal()
     sig_call_ended = pyqtSignal()
@@ -3133,6 +3136,10 @@ class VeloApp(QMainWindow):
         self._load_friends()
         self._load_groups()
         self._refresh_badge()
+        self._closing = False
+        self._ws_was_down = False
+        self.sig_ws_state.connect(self._on_ws_state)
+        self.sig_group_reopened.connect(self._reload_group)
         self._connect_ws()
         self.sig_msg.connect(self._on_incoming)
         self.sig_group_msg.connect(self._on_group_incoming)
@@ -3532,6 +3539,7 @@ class VeloApp(QMainWindow):
         if self.user["id"] not in my_ids:
             # On a été kické/banni
             self.current_group_id = None
+            self.group_ws = None  # arrête les reconnexions
             self.ch_name.setText(tr("select_a_chat"))
             self.ch_sub.setText("")
             self.view_prof.setVisible(False)
@@ -3551,13 +3559,29 @@ class VeloApp(QMainWindow):
                 self.group_ws.close()
             except Exception:
                 pass
+        opened = []
+
+        def on_open(ws):
+            # Reconnexion : récupère les messages manqués
+            if opened and ws is self.group_ws:
+                self.sig_group_reopened.emit(gid)
+            opened.append(True)
+
         new_ws = websocket.WebSocketApp(
             f"{WS_URL}/chat/group_ws/{gid}/{self.user['id']}",
             header=H(self.token),
+            on_open=on_open,
             on_message=lambda ws, msg: self.sig_group_msg.emit(msg),
             on_close=lambda ws, code, reason: self._handle_group_close(ws, gid))
         self.group_ws = new_ws
-        threading.Thread(target=new_ws.run_forever, daemon=True).start()
+        threading.Thread(
+            target=run_with_reconnect,
+            args=(new_ws, lambda: self.group_ws is new_ws and not self._closing),
+            daemon=True).start()
+
+    def _reload_group(self, gid):
+        if gid == self.current_group_id:
+            self._async(api_get, lambda m: self._on_group_history(m, gid), f"/groups/{gid}/history", self.token)
 
     def _handle_group_close(self, ws, gid):
         # Si ce n'est plus le WebSocket actif, fermeture volontaire → ignorer
@@ -4398,9 +4422,11 @@ class VeloApp(QMainWindow):
 
         def on_close(ws, code, reason):
             print(f"WS CLOSED: code={code}, reason={reason}")
+            self.sig_ws_state.emit(False)
 
         def on_open(ws):
             print("WS CONNECTED ✓")
+            self.sig_ws_state.emit(True)
 
         self.ws = websocket.WebSocketApp(
             f"{WS_URL}/chat/ws/{self.user['id']}",
@@ -4409,7 +4435,16 @@ class VeloApp(QMainWindow):
             on_error=on_error,
             on_close=on_close,
             on_open=on_open)
-        threading.Thread(target=self.ws.run_forever, daemon=True).start()
+        threading.Thread(target=run_with_reconnect,
+                         args=(self.ws, lambda: not self._closing), daemon=True).start()
+
+    def _on_ws_state(self, connected):
+        self.setWindowTitle("Velo" if connected else "Velo (reconnecting…)")
+        # Après une coupure, récupère les messages manqués de la conversation ouverte
+        if connected and self._ws_was_down and self.recv_id and self.current_group_id is None:
+            uid = self.recv_id
+            self._async(api_get, lambda m: self._on_dm_history(m, uid), f"/chat/conversation/{uid}", self.token)
+        self._ws_was_down = not connected
 
     def _on_incoming(self, raw, _):
         # Accusé de lecture
@@ -4646,6 +4681,8 @@ class VeloApp(QMainWindow):
         # Oublie le token sauvegardé (plus d'auto-login)
         clear_token()
         # Ferme proprement et relance l'écran de login
+        self._closing = True
+        self.call_engine.close()
         try:
             if self.ws: self.ws.close()
         except Exception:
