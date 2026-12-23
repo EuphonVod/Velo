@@ -19,7 +19,8 @@ from app.models.audit import AuditLog
 load_dotenv()
 #récupère l'url de la base de donné à partir de la file .env
 db_url = os.getenv('DATABASE_URL')
-engine = create_async_engine(db_url)
+#pool_pre_ping : Neon coupe les connexions inactives, on les rouvre au besoin
+engine = create_async_engine(db_url, pool_pre_ping=True)
 
 meta = MetaData()
 AsyncSessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
