@@ -1,18 +1,3 @@
-# -*- coding: utf-8 -*-
-"""
-Velo Admin Panel — outil d'administration séparé pour Velo.
-Réservé aux comptes superuser (is_superuser=True).
-
-Fonctions :
-  - Connexion admin (login Velo, vérifie is_superuser)
-  - Bascule Users / Groups
-  - Liste + recherche (par id ou nom)
-  - Users  : Bannir (blacklist IP + suppression) ou Supprimer
-  - Groups : Supprimer un groupe
-
-Lancement : py velo_admin_panel.py
-"""
-
 import sys
 import requests
 
@@ -290,6 +275,13 @@ class AdminPanel(QWidget):
         searchmsg_btn.clicked.connect(self._show_search_messages)
         tools_row2.addWidget(searchmsg_btn)
         ll.addLayout(tools_row2)
+
+        tools_row3 = QHBoxLayout()
+        tools_row3.setSpacing(8)
+        audit_btn = make_btn("🧾 Audit log", C["card"], C["text"], font_size=12, hover=C["card_h"])
+        audit_btn.clicked.connect(self._show_audit)
+        tools_row3.addWidget(audit_btn)
+        ll.addLayout(tools_row3)
 
         toggle_row = QHBoxLayout()
         toggle_row.setSpacing(8)
@@ -742,6 +734,71 @@ class AdminPanel(QWidget):
             row.addWidget(v)
             lo.addLayout(row)
         lo.addStretch()
+        dlg.exec()
+
+    # ── Journal d'audit ──
+    def _show_audit(self):
+        def do():
+            r = requests.get(f"{BASE_URL}/admin/audit", params={"limit": 200},
+                             headers=H(self.token), timeout=20)
+            if r.status_code != 200:
+                raise Exception(f"Error {r.status_code}")
+            return r.json()
+        self._auw = Worker(do)
+        self._auw.done.connect(self._on_audit)
+        self._auw.start()
+
+    def _on_audit(self, result, error):
+        if error:
+            QMessageBox.warning(self, "Audit log", error)
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Audit log")
+        dlg.setFixedSize(560, 560)
+        dlg.setStyleSheet(f"background:{C['bg']};")
+        lo = QVBoxLayout(dlg)
+        lo.setContentsMargins(20, 20, 20, 20)
+        lo.setSpacing(10)
+        title = QLabel(f"🧾 Audit log ({len(result)})")
+        title.setFont(QFont("Segoe UI", 16, QFont.Weight.Bold))
+        title.setStyleSheet(f"color:{C['text']};")
+        lo.addWidget(title)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("border:none;background:transparent;")
+        cont = QWidget(); cont.setStyleSheet("background:transparent;")
+        cv = QVBoxLayout(cont); cv.setSpacing(6); cv.setContentsMargins(0, 0, 6, 0)
+        if not result:
+            empty = QLabel("No actions logged yet.")
+            empty.setStyleSheet(f"color:{C['text3']};")
+            cv.addWidget(empty)
+        for e in result:
+            row = QFrame()
+            row.setStyleSheet(f"background:{C['card']};border-radius:9px;")
+            rl = QVBoxLayout(row); rl.setContentsMargins(12, 8, 12, 8); rl.setSpacing(2)
+            head = QLabel(f"{e['action']}  •  {e['actor']}")
+            head.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
+            head.setStyleSheet(f"color:{C['text']};background:transparent;")
+            rl.addWidget(head)
+            meta_bits = []
+            if e.get("target_id") is not None:
+                meta_bits.append(f"target #{e['target_id']}")
+            if e.get("at"):
+                meta_bits.append(e["at"].replace("T", " ")[:19])
+            meta = QLabel("   ".join(meta_bits))
+            meta.setFont(QFont("Segoe UI", 9))
+            meta.setStyleSheet(f"color:{C['text3']};background:transparent;")
+            rl.addWidget(meta)
+            if e.get("details"):
+                det = QLabel(e["details"])
+                det.setFont(QFont("Segoe UI", 9))
+                det.setWordWrap(True)
+                det.setStyleSheet(f"color:{C['text2']};background:transparent;")
+                rl.addWidget(det)
+            cv.addWidget(row)
+        cv.addStretch()
+        scroll.setWidget(cont)
+        lo.addWidget(scroll)
         dlg.exec()
 
     # ── IP bannies ──
